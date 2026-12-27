@@ -1,0 +1,248 @@
+
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Super Game - Juntador Automático</title>
+<style>
+body {
+  background: #101a3a;
+  color: white;
+  font-family: Arial, sans-serif;
+  text-align: center;
+  padding: 20px;
+}
+main {
+  max-width: 650px;
+  margin: auto;
+  background: #202f60;
+  padding: 22px;
+  border-radius: 20px;
+}
+button {
+  background: #ffd43b;
+  color: #17234b;
+  border: none;
+  padding: 13px;
+  margin: 8px;
+  border-radius: 12px;
+  font-weight: bold;
+}
+#lista {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+#estado { color: #69e6a6; }
+</style>
+</head>
+<body>
+<main>
+<h1>🎮 SUPER GAME</h1>
+<h2>Juntador Automático</h2>
+
+<p>Escolhe uma pasta para procurar os ficheiros.</p>
+
+<button onclick="escolherPasta()">
+📁 Escolher pasta
+</button>
+
+<p id="contador">0 ficheiros encontrados</p>
+<ul id="lista"></ul>
+
+<button onclick="criarZIP()">
+🧩 Juntar tudo num ZIP
+</button>
+
+<p id="estado">À espera da pasta.</p>
+</main>
+
+<script>
+let ficheiros = [];
+
+async function escolherPasta() {
+  try {
+    if (!window.showDirectoryPicker) {
+      document.getElementById("estado").textContent =
+        "O teu navegador não suporta esta opção. Usa a seleção de ficheiros do código anterior.";
+      return;
+    }
+
+    const pasta = await window.showDirectoryPicker();
+    ficheiros = [];
+
+    async function procurar(diretorio, caminho = "") {
+      for await (const entrada of diretorio.values()) {
+        const nome = caminho + entrada.name;
+
+        if (entrada.kind === "file") {
+          ficheiros.push({
+            ficheiro: await entrada.getFile(),
+            nome: nome
+          });
+        }
+
+        if (entrada.kind === "directory") {
+          await procurar(entrada, nome + "/");
+        }
+
+        if (ficheiros.length > 100) {
+          throw new Error("Limite de 100 ficheiros ultrapassado.");
+        }
+      }
+    }
+
+    await procurar(pasta);
+    mostrarFicheiros();
+
+    document.getElementById("estado").textContent =
+      "Pasta analisada com sucesso!";
+
+  } catch (erro) {
+    document.getElementById("estado").textContent =
+      erro.message || "Não foi possível abrir a pasta.";
+  }
+}
+
+function mostrarFicheiros() {
+  const lista = document.getElementById("lista");
+  lista.innerHTML = "";
+
+  ficheiros.forEach(f => {
+    const li = document.createElement("li");
+    li.textContent = f.nome;
+    lista.appendChild(li);
+  });
+
+  document.getElementById("contador").textContent =
+    ficheiros.length + " / 100 ficheiros encontrados";
+}
+
+async function criarZIP() {
+  if (!ficheiros.length) {
+    alert("Escolhe primeiro uma pasta!");
+    return;
+  }
+
+  document.getElementById("estado").textContent =
+    "A preparar os ficheiros...";
+
+  try {
+    const partes = [];
+    const codificador = new TextEncoder();
+
+    function crc32(bytes) {
+      let c = -1;
+      for (const b of bytes) {
+        c ^= b;
+        for (let i = 0; i < 8; i++) {
+          c = (c >>> 1) ^
+            ((c & 1) ? 0xEDB88320 : 0);
+        }
+      }
+      return (c ^ -1) >>> 0;
+    }
+
+    const locais = [];
+    const centrais = [];
+    let deslocamento = 0;
+
+    function dataHora() {
+      const d = new Date();
+      return {
+        hora: (d.getHours() << 11) |
+          (d.getMinutes() << 5) |
+          Math.floor(d.getSeconds() / 2),
+        data: ((Math.max(1980, d.getFullYear()) - 1980) << 9) |
+          ((d.getMonth() + 1) << 5) | d.getDate()
+      };
+    }
+
+    for (const item of ficheiros) {
+      const dados = new Uint8Array(
+        await item.ficheiro.arrayBuffer()
+      );
+      const nome = codificador.encode(item.nome);
+      const crc = crc32(dados);
+      const dt = dataHora();
+
+      const local = new Uint8Array(30 + nome.length + dados.length);
+      const lv = new DataView(local.buffer);
+
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 0x0800, true);
+      lv.setUint16(8, 0, true);
+      lv.setUint16(10, dt.hora, true);
+      lv.setUint16(12, dt.data, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, dados.length, true);
+      lv.setUint32(22, dados.length, true);
+      lv.setUint16(26, nome.length, true);
+      lv.setUint16(28, 0, true);
+
+      local.set(nome, 30);
+      local.set(dados, 30 + nome.length);
+      locais.push(local);
+
+      const central = new Uint8Array(46 + nome.length);
+      const cv = new DataView(central.buffer);
+
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, dt.hora, true);
+      cv.setUint16(14, dt.data, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, dados.length, true);
+      cv.setUint32(24, dados.length, true);
+      cv.setUint16(28, nome.length, true);
+      cv.setUint32(42, deslocamento, true);
+      central.set(nome, 46);
+      centrais.push(central);
+
+      deslocamento += local.length;
+    }
+
+    const tamanhoCentral = centrais.reduce(
+      (s, p) => s + p.length, 0
+    );
+
+    const fim = new Uint8Array(22);
+    const ev = new DataView(fim.buffer);
+
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, ficheiros.length, true);
+    ev.setUint16(10, ficheiros.length, true);
+    ev.setUint32(12, tamanhoCentral, true);
+    ev.setUint32(16, deslocamento, true);
+    ev.setUint16(20, 0, true);
+
+    const zip = new Blob(
+      [...locais, ...centrais, fim],
+      {type: "application/zip"}
+    );
+
+    const url = URL.createObjectURL(zip);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "Super-Game-Automatico.zip";
+    link.click();
+
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+
+    document.getElementById("estado").textContent =
+      "ZIP criado com sucesso! 🎉";
+
+  } catch (erro) {
+    document.getElementById("estado").textContent =
+      "Erro: " + erro.message;
+  }
+}
+</script>
+</body>
+</html>
